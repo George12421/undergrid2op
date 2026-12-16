@@ -158,6 +158,40 @@ def test_v3_dual_gnn_uses_sample_specific_causal_graphs_and_backpropagates():
         assert parameter.grad.abs().sum() > 0
 
 
+def test_dual_graph_controls_are_parameter_matched_and_shuffle_fault_mapping():
+    from causal36.gnn_train_v3 import _load_dual_adjacencies, _normalise_adj
+
+    n = 4
+    a_phys = np.zeros((n, n), dtype=np.float32)
+    a_phys[0, 1] = a_phys[1, 0] = 1.0
+    b0 = np.zeros((n, n), dtype=np.float32)
+    b1 = np.zeros((n, n), dtype=np.float32)
+    b0[1, 0] = 0.8
+    b1[3, 2] = -0.6
+    bank = np.stack([b0, b1])
+    train = {"A_phys": a_phys, "A_causal_bank": bank}
+    device = torch.device("cpu")
+
+    phys, physical_control = _load_dual_adjacencies(
+        "dual_physical_control", train, device
+    )
+    expected_physical = _normalise_adj(
+        np.repeat(a_phys[None, :, :], 2, axis=0),
+        signed=False, device=device,
+    )
+    assert phys.shape == (n, n)
+    assert physical_control.shape == (2, n, n)
+    assert torch.allclose(physical_control, expected_physical)
+    assert torch.allclose(physical_control[0], physical_control[1])
+
+    _, shuffled = _load_dual_adjacencies("dual_causal_shuffled", train, device)
+    expected_shuffled = _normalise_adj(
+        np.roll(bank, shift=1, axis=0), signed=True, device=device
+    )
+    assert torch.allclose(shuffled, expected_shuffled)
+    assert not torch.allclose(shuffled[0], shuffled[1])
+
+
 def _write_synthetic(path: Path, *, n: int, prefix: str, mode: str):
     rng = np.random.default_rng(13 if prefix == "train" else 17)
     n_nodes, n_features, n_faults = 6, 6, 3
@@ -211,6 +245,10 @@ def test_v3_training_saves_curves(tmp_path):
     )
     result = tmp_path / "gnn_v3_results" / "cascade" / "dual" / "seed_4"
     assert metrics["n_external_test"] == 10
+    assert metrics["n_parameters"] > 0
+    assert metrics["trainable_parameters"] == metrics["n_parameters"]
+    assert metrics["inference_ms_per_sample"] > 0
+    assert metrics["inference_samples_per_second"] > 0
     assert "risk_classification" in metrics
     assert "indicator_classification" in metrics
     assert (result / "training_loss_curve.png").exists()
