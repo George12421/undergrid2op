@@ -22,7 +22,11 @@ from .gnn_data_v2 import _load_causal_bank
 TARGET_NAMES = ("trip_count", "load_loss_fraction", "critical_loss_fraction")
 INDICATOR_NAMES = ("line_trip", "total_load_loss", "critical_load_loss")
 TARGET_SCALES = np.asarray([10.0, 1.0, 1.0], dtype=np.float32)
-GRAPH_NAMES = ("causal_unmasked", "causal_mask05", "physical", "fully_connected", "dual")
+GRAPH_NAMES = (
+    "causal_unmasked", "causal_mask05", "physical", "fully_connected",
+    "dual", "dual_physical_control", "dual_causal_shuffled",
+)
+DUAL_GRAPH_NAMES = ("dual", "dual_physical_control", "dual_causal_shuffled")
 
 
 def _seed(seed: int):
@@ -188,6 +192,36 @@ def _load_graph(graph, outdir, train):
             raise ValueError("Unmasked causal B matrix IDs do not match V3 dataset")
         return bank.astype(np.float32), True
     raise ValueError(f"Unsupported graph={graph}")
+
+
+def _load_dual_adjacencies(graph: str, train: dict[str, np.ndarray], device):
+    """Build the two graph branches, including parameter-matched controls.
+
+    dual_physical_control keeps the dual architecture and replaces the causal
+    prior with the physical graph in branch two. dual_causal_shuffled keeps the
+    same causal graph bank but cyclically mismatches each fault with another
+    fault's matrix, testing whether correct fault-to-graph routing matters.
+    """
+    if graph not in DUAL_GRAPH_NAMES:
+        raise ValueError(f"Unsupported dual graph mode: {graph}")
+    A_phys_raw = np.asarray(train["A_phys"], dtype=np.float32)
+    causal_bank = np.asarray(train["A_causal_bank"], dtype=np.float32)
+    A_phys = _normalise_adj(A_phys_raw, signed=False, device=device)
+
+    if graph == "dual_physical_control":
+        causal_input = np.repeat(A_phys_raw[None, :, :], len(causal_bank), axis=0)
+        causal_signed = False
+    elif graph == "dual_causal_shuffled":
+        if len(causal_bank) < 2:
+            raise ValueError("dual_causal_shuffled requires at least two fault-specific causal matrices")
+        causal_input = np.roll(causal_bank, shift=1, axis=0)
+        causal_signed = True
+    else:
+        causal_input = causal_bank
+        causal_signed = True
+
+    A_causal = _normalise_adj(causal_input, signed=causal_signed, device=device)
+    return A_phys, A_causal
 
 
 def _masked_regression_loss(pred, target, valid, censored):
@@ -423,9 +457,8 @@ def train_gnn_v3(
     if device_obj.type == "cpu":
         torch.set_num_threads(1)
 
-    if graph == "dual":
-        A_phys = _normalise_adj(train["A_phys"], signed=False, device=device_obj)
-        A_causal = _normalise_adj(train["A_causal_bank"], signed=True, device=device_obj)
+    if graph in DUAL_GRAPH_NAMES:
+        A_phys, A_causal = _load_dual_adjacencies(graph, train, device_obj)
         model = RiskDualGNNV3(X7.shape[-1], hidden_dim, dropout).to(device_obj)
         graph_raw = None
     else:
@@ -474,7 +507,7 @@ def train_gnn_v3(
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
 
     def forward(xb, cib):
-        if graph == "dual":
+        if graph in DUAL_GRAPH_NAMES:
             return model(xb, A_phys, A_causal[cib])
         adj = A_graph[cib] if graph_raw.ndim == 3 else A_graph
         return model(xb, adj)
@@ -603,6 +636,9 @@ def train_gnn_v3(
 
     pred_norm, pred_indicator = [], []
     model.eval()
+    if device_obj.type == "cuda":
+        torch.cuda.synchronize(device_obj)
+    inference_started = time.perf_counter()
     with torch.no_grad():
         for xb, yb, vb, cb, yclb, clvb, cib in test_loader:
             xb = xb.to(device_obj)
@@ -610,6 +646,15 @@ def train_gnn_v3(
             pred, logits = forward(xb, cib)
             pred_norm.append(pred.cpu().numpy())
             pred_indicator.append(logits.argmax(dim=-1).cpu().numpy())
+    if device_obj.type == "cuda":
+        torch.cuda.synchronize(device_obj)
+    inference_seconds = max(0.0, time.perf_counter() - inference_started)
+    inference_ms_per_sample = inference_seconds * 1000.0 / max(len(X_test), 1)
+    inference_samples_per_second = len(X_test) / max(inference_seconds, 1e-9)
+    n_parameters = int(sum(parameter.numel() for parameter in model.parameters()))
+    trainable_parameters = int(sum(
+        parameter.numel() for parameter in model.parameters() if parameter.requires_grad
+    ))
     pred_raw = np.concatenate(pred_norm, axis=0) * scales[None, :]
     indicator_pred = np.concatenate(pred_indicator, axis=0)
     enabled = np.asarray(enabled_indicators, dtype=bool)
@@ -735,6 +780,11 @@ def train_gnn_v3(
             "target_loss_curves": str(result_dir / "target_loss_curves.png"),
             "final_risk_confusion_matrix": str(result_dir / "test_risk_confusion_matrix.png"),
         },
+        "n_parameters": n_parameters,
+        "trainable_parameters": trainable_parameters,
+        "inference_seconds": round(inference_seconds, 6),
+        "inference_ms_per_sample": round(inference_ms_per_sample, 6),
+        "inference_samples_per_second": round(inference_samples_per_second, 3),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
     save_json(result_dir / "metrics_v3.json", metrics)
@@ -766,8 +816,8 @@ def run_gnn_comparison_v3(
     outdir = Path(outdir)
     rows = []
     for graph in graphs:
-        if graph not in GRAPH_NAMES[:-1]:
-            raise ValueError(f"Comparison graphs must be single-branch graph names: {GRAPH_NAMES[:-1]}")
+        if graph not in GRAPH_NAMES:
+            raise ValueError(f"Unsupported comparison graph={graph}; choose from {GRAPH_NAMES}")
         for seed in seeds:
             metrics = train_gnn_v3(
                 outdir, train_dataset=train_dataset, test_dataset=test_dataset,
@@ -780,6 +830,10 @@ def run_gnn_comparison_v3(
                 "best_epoch": metrics["best_epoch"],
                 "accuracy": metrics["risk_classification"]["accuracy"],
                 "macro_f1": metrics["risk_classification"]["macro_f1"],
+                "n_parameters": metrics["n_parameters"],
+                "inference_ms_per_sample": metrics["inference_ms_per_sample"],
+                "inference_samples_per_second": metrics["inference_samples_per_second"],
+                "elapsed_seconds": metrics["elapsed_seconds"],
             }
             for target, values in metrics["target_metrics"].items():
                 for key in ("mae", "rmse", "r2", "n"):
