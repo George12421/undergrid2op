@@ -51,7 +51,7 @@ def _risk_result():
 
 def _patch_helpers(captured):
     def fake_risk(env, terminal_obs, reference_obs, failed_ids, trip_events,
-                  critical_weights, *, trip_reference):
+                  critical_weights, *, termination, total_load_emergency_threshold):
         captured["terminal_obs"] = terminal_obs
         captured["failed_ids"] = sorted(int(x) for x in failed_ids)
         captured["trip_events"] = int(trip_events)
@@ -74,7 +74,7 @@ def test_initial_game_over_does_not_count_terminal_all_false_as_58_trips():
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10
         )
 
     assert result["chronics_early_game_over"] == 1
@@ -130,7 +130,7 @@ def test_valid_observed_trip_is_counted():
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=1, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=1
         )
 
     assert result["chronics_horizon_complete"] == 1
