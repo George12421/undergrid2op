@@ -46,6 +46,9 @@ def _risk_result():
         "total_load_loss_mw": 0.0,
         "critical_load_loss_mw": 0.0,
         "n_islands": 1,
+        "indicator_classes": np.asarray([0, 0, 0], dtype=np.int8),
+        "indicator_class_valid": np.asarray([1, 1, 1], dtype=np.uint8),
+        "critical_load_details": [],
     }
 
 
@@ -101,7 +104,7 @@ def test_game_over_during_horizon_keeps_last_valid_observation_and_lower_bound()
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10
         )
 
     assert result["chronics_early_game_over"] == 1
