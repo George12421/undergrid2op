@@ -94,9 +94,11 @@ def test_game_over_during_horizon_keeps_last_valid_observation_and_lower_bound()
     reference = FakeObs(np.ones(n, dtype=bool), step=0)
     after_initial_fault = np.ones(n, dtype=bool)
     after_initial_fault[7] = False
+    initial_obs = FakeObs(after_initial_fault, step=1)
     valid_after_first_step = FakeObs(after_initial_fault, step=2)
     terminal_dummy = FakeObs(np.zeros(n, dtype=bool), step=3)
     branch = FakeBranch([
+        (initial_obs, 0.0, False, {}),
         (valid_after_first_step, 0.0, False, {}),
         (terminal_dummy, 0.0, True, {}),
     ])
