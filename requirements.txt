@@ -1,0 +1,8 @@
+numpy>=1.24
+scipy>=1.10
+networkx>=3.0
+grid2op>=1.10,<2
+lightsim2grid>=0.8
+torch>=2.0
+matplotlib>=3.7
+pytest>=7.0
