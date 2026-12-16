@@ -115,6 +115,83 @@ def test_v3_models_output_shapes():
     assert indicator_logits2.shape == (4, 3, 3)
 
 
+def test_v3_dual_gnn_uses_sample_specific_causal_graphs_and_backpropagates():
+    from causal36.gnn_train_v3 import _normalise_adj
+
+    torch.manual_seed(23)
+    n_nodes, n_features = 5, 7
+    model = RiskDualGNNV3(in_dim=n_features, hidden_dim=8, dropout=0.0)
+    model.eval()
+
+    # Identical node features isolate the effect of selecting a different
+    # fault-specific causal matrix for each sample in the same mini-batch.
+    x_one = torch.randn(1, n_nodes, n_features)
+    x = x_one.repeat(2, 1, 1)
+    a_phys = torch.eye(n_nodes)
+    b_fault_2 = torch.zeros(n_nodes, n_nodes)
+    b_fault_5 = torch.zeros(n_nodes, n_nodes)
+    b_fault_2[1, 0] = 0.8   # line 0 -> line 1
+    b_fault_5[3, 4] = -0.7  # negative influence: line 4 -> line 3
+    bank = torch.stack([b_fault_2, b_fault_5])
+    a_causal = _normalise_adj(bank, signed=True, device=torch.device("cpu"))
+
+    pred, logits = model(x, a_phys, a_causal)
+    pred_swapped, logits_swapped = model(x, a_phys, a_causal.flip(0))
+    assert pred.shape == (2, 3)
+    assert logits.shape == (2, 3, 3)
+    assert torch.isfinite(pred).all() and torch.isfinite(logits).all()
+    # Swapping the per-sample causal matrices swaps the outputs for identical
+    # observations, proving that the causal bank is not averaged/shared.
+    assert torch.allclose(pred[0], pred_swapped[1], atol=1e-6)
+    assert torch.allclose(pred[1], pred_swapped[0], atol=1e-6)
+    assert torch.allclose(logits[0], logits_swapped[1], atol=1e-6)
+    assert torch.allclose(logits[1], logits_swapped[0], atol=1e-6)
+
+    loss = pred.square().mean() + logits.square().mean()
+    loss.backward()
+    for parameter in (
+        model.causal1.feature_linear.weight,
+        model.causal2.feature_linear.weight,
+    ):
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()
+        assert parameter.grad.abs().sum() > 0
+
+
+def test_dual_graph_controls_are_parameter_matched_and_shuffle_fault_mapping():
+    from causal36.gnn_train_v3 import _load_dual_adjacencies, _normalise_adj
+
+    n = 4
+    a_phys = np.zeros((n, n), dtype=np.float32)
+    a_phys[0, 1] = a_phys[1, 0] = 1.0
+    b0 = np.zeros((n, n), dtype=np.float32)
+    b1 = np.zeros((n, n), dtype=np.float32)
+    b0[1, 0] = 0.8
+    b1[3, 2] = -0.6
+    bank = np.stack([b0, b1])
+    train = {"A_phys": a_phys, "A_causal_bank": bank}
+    device = torch.device("cpu")
+
+    phys, physical_control = _load_dual_adjacencies(
+        "dual_physical_control", train, device
+    )
+    expected_physical = _normalise_adj(
+        np.repeat(a_phys[None, :, :], 2, axis=0),
+        signed=False, device=device,
+    )
+    assert phys.shape == (n, n)
+    assert physical_control.shape == (2, n, n)
+    assert torch.allclose(physical_control, expected_physical)
+    assert torch.allclose(physical_control[0], physical_control[1])
+
+    _, shuffled = _load_dual_adjacencies("dual_causal_shuffled", train, device)
+    expected_shuffled = _normalise_adj(
+        np.roll(bank, shift=1, axis=0), signed=True, device=device
+    )
+    assert torch.allclose(shuffled, expected_shuffled)
+    assert not torch.allclose(shuffled[0], shuffled[1])
+
+
 def _write_synthetic(path: Path, *, n: int, prefix: str, mode: str):
     rng = np.random.default_rng(13 if prefix == "train" else 17)
     n_nodes, n_features, n_faults = 6, 6, 3
@@ -168,9 +245,25 @@ def test_v3_training_saves_curves(tmp_path):
     )
     result = tmp_path / "gnn_v3_results" / "cascade" / "dual" / "seed_4"
     assert metrics["n_external_test"] == 10
+    assert metrics["n_parameters"] > 0
+    assert metrics["trainable_parameters"] == metrics["n_parameters"]
+    assert metrics["inference_ms_per_sample"] > 0
+    assert metrics["inference_samples_per_second"] > 0
     assert "risk_classification" in metrics
     assert "indicator_classification" in metrics
     assert (result / "training_loss_curve.png").exists()
     assert (result / "target_loss_curves.png").exists()
     assert (result / "external_test_predictions.csv").exists()
     assert (result / "test_risk_confusion_matrix.png").exists()
+
+    # Both parameter-matched controls must pass through the same dual-model
+    # training/evaluation path, with exactly the same trainable parameter count.
+    for control_graph in ("dual_physical_control", "dual_causal_shuffled"):
+        control_metrics = train_gnn_v3(
+            tmp_path, task="cascade", graph=control_graph,
+            train_dataset=train_path, test_dataset=test_path,
+            epochs=1, batch_size=5, hidden_dim=8, patience=1,
+            seed=4, device="cpu",
+        )
+        assert control_metrics["n_parameters"] == metrics["n_parameters"]
+        assert control_metrics["inference_ms_per_sample"] > 0

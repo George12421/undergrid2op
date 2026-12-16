@@ -70,8 +70,8 @@ def test_fault_specific_causal_bank_is_not_averaged(tmp_path):
     fault_ids, bank, report = _load_causal_bank(tmp_path, 4, 0.5, topk=2)
     assert fault_ids.tolist() == [2, 5]
     assert bank.shape == (2, 4, 4)
-    assert bank[0, 0, 1] == 0.8
-    assert bank[1, 0, 2] == -0.6
+    assert np.isclose(bank[0, 0, 1], 0.8)
+    assert np.isclose(bank[1, 0, 2], -0.6)
     assert not np.allclose(bank[0], bank[1])
     assert report["aggregation"].startswith("none")
 

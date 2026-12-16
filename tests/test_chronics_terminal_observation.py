@@ -46,12 +46,15 @@ def _risk_result():
         "total_load_loss_mw": 0.0,
         "critical_load_loss_mw": 0.0,
         "n_islands": 1,
+        "indicator_classes": np.asarray([0, 0, 0], dtype=np.int8),
+        "indicator_class_valid": np.asarray([1, 1, 1], dtype=np.uint8),
+        "critical_load_details": [],
     }
 
 
 def _patch_helpers(captured):
     def fake_risk(env, terminal_obs, reference_obs, failed_ids, trip_events,
-                  critical_weights, *, trip_reference):
+                  critical_weights, *, termination, total_load_emergency_threshold):
         captured["terminal_obs"] = terminal_obs
         captured["failed_ids"] = sorted(int(x) for x in failed_ids)
         captured["trip_events"] = int(trip_events)
@@ -74,7 +77,7 @@ def test_initial_game_over_does_not_count_terminal_all_false_as_58_trips():
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10
         )
 
     assert result["chronics_early_game_over"] == 1
@@ -91,9 +94,11 @@ def test_game_over_during_horizon_keeps_last_valid_observation_and_lower_bound()
     reference = FakeObs(np.ones(n, dtype=bool), step=0)
     after_initial_fault = np.ones(n, dtype=bool)
     after_initial_fault[7] = False
+    initial_obs = FakeObs(after_initial_fault, step=1)
     valid_after_first_step = FakeObs(after_initial_fault, step=2)
     terminal_dummy = FakeObs(np.zeros(n, dtype=bool), step=3)
     branch = FakeBranch([
+        (initial_obs, 0.0, False, {}),
         (valid_after_first_step, 0.0, False, {}),
         (terminal_dummy, 0.0, True, {}),
     ])
@@ -101,7 +106,7 @@ def test_game_over_during_horizon_keeps_last_valid_observation_and_lower_bound()
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=10
         )
 
     assert result["chronics_early_game_over"] == 1
@@ -130,7 +135,7 @@ def test_valid_observed_trip_is_counted():
     patches = _patch_helpers(captured)
     with patches[0], patches[1], patches[2], patches[3]:
         result = gnn_data_v3._chronics_v3_label(
-            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=1, trip_reference=10.0
+            FakeEnv(branch), reference, 7, {0: 1.0}, horizon=1
         )
 
     assert result["chronics_horizon_complete"] == 1
