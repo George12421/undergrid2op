@@ -234,7 +234,12 @@ def _chronics_v3_label(
     env, reference_obs, fault_id: int, critical_weights: dict[int, float],
     *, horizon: int, total_load_emergency_threshold: float = 0.05,
 ):
-    """Apply the initial fault, then advance the cloned real Chronics for H steps."""
+    """Apply an initial fault and retain only physically valid observations.
+
+    Grid2Op may return a synthetic terminal observation on game over (for
+    example, every line marked disconnected). Such a terminal payload is not
+    interpreted as a set of real line trips or as a physical load state.
+    """
     if not hasattr(env, "copy"):
         raise RuntimeError(
             "This Grid2Op version does not expose env.copy(); upgrade Grid2Op to use "
@@ -244,19 +249,39 @@ def _chronics_v3_label(
     try:
         initial_obs, _, done, info = branch.step(action_disconnect(branch, int(fault_id)))
         initial_status = np.asarray(reference_obs.line_status, dtype=bool)
-        current_status = np.asarray(initial_obs.line_status, dtype=bool)
-        initial_trip_mask = initial_status & ~current_status
-        initial_trip_mask[int(fault_id)] = False
-        trip_events = int(initial_trip_mask.sum())
-        previous_status = current_status.copy()
-        terminal_obs = initial_obs
-        steps_observed = 0
-        early_game_over = bool(done and _is_early_terminal(
-            True, _obs_step(initial_obs), _max_episode_duration(branch)
-        ))
+        initial_step = _obs_step(initial_obs)
+        duration = _max_episode_duration(branch)
+        early_game_over = bool(done and _is_early_terminal(True, initial_step, duration))
+
+        # If the initial action itself terminates the episode, do not trust
+        # the returned terminal observation for trips, topology, or load state.
+        if early_game_over:
+            terminal_obs = reference_obs
+            trip_events = 0
+            previous_status = initial_status.copy()
+            steps_observed = 0
+        else:
+            current_status = np.asarray(initial_obs.line_status, dtype=bool)
+            initial_trip_mask = initial_status & ~current_status
+            initial_trip_mask[int(fault_id)] = False
+            trip_events = int(initial_trip_mask.sum())
+            previous_status = current_status.copy()
+            terminal_obs = initial_obs
+            steps_observed = 0
+
         if not done:
             for _ in range(horizon):
                 next_obs, _, done, info = branch.step(branch.action_space())
+                next_step = _obs_step(next_obs)
+                is_early_terminal = bool(
+                    done and _is_early_terminal(True, next_step, _max_episode_duration(branch))
+                )
+                # A synthetic early-terminal observation must not contribute
+                # trip events or replace the last valid physical observation.
+                if is_early_terminal:
+                    early_game_over = True
+                    break
+
                 next_status = np.asarray(next_obs.line_status, dtype=bool)
                 new_trips = previous_status & ~next_status
                 new_trips[int(fault_id)] = False
@@ -265,9 +290,6 @@ def _chronics_v3_label(
                 terminal_obs = next_obs
                 steps_observed += 1
                 if done:
-                    early_game_over = _is_early_terminal(
-                        True, _obs_step(next_obs), _max_episode_duration(branch)
-                    )
                     break
 
         complete = steps_observed == horizon and not early_game_over
