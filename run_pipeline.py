@@ -192,7 +192,8 @@ def build_parser():
     add_common(p)
     p.add_argument("--task", choices=["cascade", "chronics"], required=True)
     p.add_argument("--graph", choices=[
-        "dual", "causal_unmasked", "causal_mask05", "physical", "fully_connected"
+        "dual", "dual_physical_control", "dual_causal_shuffled",
+        "causal_unmasked", "causal_mask05", "physical", "fully_connected"
     ], default="dual")
     p.add_argument("--train-dataset", type=Path, required=True)
     p.add_argument("--test-dataset", type=Path, required=True)
@@ -206,13 +207,14 @@ def build_parser():
     p.add_argument("--device", default="auto")
     p.add_argument("--result-dir", type=Path, default=None)
 
-    p = subs.add_parser("v3-compare", help="四种单分支图结构的多随机种子比较")
+    p = subs.add_parser("v3-compare", help="图结构对比及参数匹配双分支控制的多随机种子比较")
     add_common(p)
     p.add_argument("--task", choices=["cascade", "chronics"], required=True)
     p.add_argument("--train-dataset", type=Path, required=True)
     p.add_argument("--test-dataset", type=Path, required=True)
     p.add_argument("--graphs", nargs="+", choices=[
-        "causal_unmasked", "causal_mask05", "physical", "fully_connected"
+        "causal_unmasked", "causal_mask05", "physical", "fully_connected",
+        "dual", "dual_physical_control", "dual_causal_shuffled"
     ], default=["causal_unmasked", "causal_mask05", "physical", "fully_connected"])
     p.add_argument("--seeds", type=int, nargs="+", default=[2026, 2027, 2028, 2029, 2030])
     p.add_argument("--epochs", type=int, default=100)
