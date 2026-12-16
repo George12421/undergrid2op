@@ -219,21 +219,34 @@ python run_pipeline.py v3-train --out output_v3 --task cascade --graph dual --tr
 python run_pipeline.py v3-train --out output_v3 --task chronics --graph dual --train-dataset output_v3/gnn_train_raw_chronics_v3.npz --test-dataset output_v3/gnn_test_raw_chronics_v3.npz --epochs 100 --batch-size 32 --hidden-dim 64 --patience 12 --device auto
 ```
 
-### 第六步：四种单分支 GAT 对比（可选）
+### 第六步：图结构对比与双分支控制实验（可选）
 
-以十轮级联任务为例：
+四种单分支基线仍可按五个随机种子运行：
 
 ```bash
 python run_pipeline.py v3-compare --out output_v3 --task cascade --train-dataset output_v3/gnn_train_controlled_cascade_v3.npz --test-dataset output_v3/gnn_test_raw_cascade_v3.npz --seeds 2026 2027 2028 2029 2030 --epochs 100 --batch-size 32 --hidden-dim 64 --patience 12 --device auto
 ```
 
-四种图结构：
+单分支图结构：
 - 未掩码因果图
 - 0.5掩码因果图
 - 物理线路线图
 - 全连接图
 
-十步 Chronics 任务也可以用对应的 raw train/test 数据集执行同一命令。
+为区分“因果图本身的作用”和“双分支模型参数量增加带来的收益”，新增两个参数匹配控制。建议单独运行以下比较：
+
+```bash
+python run_pipeline.py v3-compare --out output_v3 --task cascade --train-dataset output_v3/gnn_train_controlled_cascade_v3.npz --test-dataset output_v3/gnn_test_raw_cascade_v3.npz --graphs causal_mask05 dual dual_physical_control dual_causal_shuffled --seeds 2026 2027 2028 2029 2030 --epochs 100 --batch-size 32 --hidden-dim 64 --patience 12 --device auto
+```
+
+新增双分支实验：
+- `dual`：物理图分支 + 与初始故障线路正确对应的有向因果图分支。
+- `dual_physical_control`：保持双分支结构和参数量不变，但第二分支也使用物理图；用于判断双分支的性能提升是否仅来自模型容量增加。
+- `dual_causal_shuffled`：保留因果矩阵集合，但将其循环错配到其他初始故障；用于检验“故障—因果矩阵正确对应”是否带来额外收益。
+
+每个训练结果还会记录可训练参数量、外部测试集推理总耗时、单样本平均推理耗时和吞吐率。推理耗时用于同一运行环境下的相对比较，不应跨不同硬件直接比较。
+
+十步 Chronics 任务也可以将命令中的数据集路径替换为对应的 raw train/test 数据集。
 
 ---
 
