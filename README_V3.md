@@ -267,7 +267,7 @@ V3 不删除训练曲线。每个任务、图结构和随机种子分别保存�
 - `training_history_v3.json`
 - `risk_gnn_v3.pt`
 
-四种图结构对比会额外生成：
+图结构及双分支控制对比会额外生成：
 - `comparison_per_seed.csv`
 - `comparison_mean_std.csv/json`
 - `comparison_metric_summary.png`
@@ -292,10 +292,11 @@ V2 的 `gnn_compare_train_v2.py` 和原有绘图脚本保留在源码中，供�
 
 本项目保留 V2 必要模块和测试以支持历史结果复现；清理了 Python 缓存、临时网格检查脚本和旧版一键消融脚本。V3 的 `run_pipeline.py` 只公开因果发现必要命令与 V3 数据、训练、比较流程。
 
-本次代码检查：
-- Python 文件编译检查通过；
-- V3 单元测试通过；
-- 完整 `tests/` 测试套件：35项通过；
-- CLI `--help` 检查通过。
+本次 GitHub Actions 验证（Ubuntu / Python 3.11）：
+- 项目依赖安装成功（包括 Grid2Op、LightSim2Grid、PyTorch CPU）；
+- `compileall` 语法检查通过；
+- 完整 `tests/` 测试套件：49项通过；
+- 覆盖 Chronics 提前终止观测、因果矩阵按故障索引路由、GNN 前向/反向传播、双分支参数匹配控制和合成数据训练；
+- CI 结果与测试日志保存在 GitHub Actions 运行记录中。
 
-当前开发容器未安装 Grid2Op/LightSim2Grid，因此没有在此环境执行真实36节点 Chronics 的全流程采集。请在你已配置好的 PyCharm 虚拟环境中，先运行小规模 smoke test，再开展正式数据生成。
+注意：测试套件使用合成数据和模拟观测验证逻辑，并未下载真实 `l2rpn_neurips_2020_track1_small` Chronics 数据，也未执行真实36节点的大规模数据采集、五随机种子训练或 AC 潮流实验。正式实验仍需在包含该环境数据的机器上运行。
