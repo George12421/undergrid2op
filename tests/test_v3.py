@@ -255,3 +255,15 @@ def test_v3_training_saves_curves(tmp_path):
     assert (result / "target_loss_curves.png").exists()
     assert (result / "external_test_predictions.csv").exists()
     assert (result / "test_risk_confusion_matrix.png").exists()
+
+    # Both parameter-matched controls must pass through the same dual-model
+    # training/evaluation path, with exactly the same trainable parameter count.
+    for control_graph in ("dual_physical_control", "dual_causal_shuffled"):
+        control_metrics = train_gnn_v3(
+            tmp_path, task="cascade", graph=control_graph,
+            train_dataset=train_path, test_dataset=test_path,
+            epochs=1, batch_size=5, hidden_dim=8, patience=1,
+            seed=4, device="cpu",
+        )
+        assert control_metrics["n_parameters"] == metrics["n_parameters"]
+        assert control_metrics["inference_ms_per_sample"] > 0
